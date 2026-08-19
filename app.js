@@ -56,6 +56,19 @@ const AvatarSprites = {
                 "avatars/jump_01.png",
                 "avatars/jump_02.png",
                 "avatars/jump_03.png"
+            ],
+
+            super: [
+                "avatars/super_01.png",
+                "avatars/super_02.png",
+                "avatars/super_03.png",
+                "avatars/super_04.png",
+                "avatars/super_05.png",
+                "avatars/super_06.png",
+                "avatars/super_07.png",
+                "avatars/super_08.png",
+                "avatars/super_09.png",
+                "avatars/super_10.png"
             ]
         }
     }
@@ -79,6 +92,7 @@ const AvatarSprites = {
 //                  avatars/characters/charNN/idle_01.png ... _05
 //                  avatars/characters/charNN/walk_01.png ... _05
 //                  avatars/characters/charNN/jump_01.png ... _03
+//                  avatars/characters/charNN/super_01.png ... _10
 //
 //   "epico"      → dos aspectos (normal y transformado), que se
 //                  alternan con el comando "!trans". El doble de
@@ -86,9 +100,11 @@ const AvatarSprites = {
 //                  avatars/characters/charNN/base/idle_01.png...
 //                  avatars/characters/charNN/base/walk_01.png...
 //                  avatars/characters/charNN/base/jump_01.png...
+//                  avatars/characters/charNN/base/super_01.png...
 //                  avatars/characters/charNN/trans/idle_01.png...
 //                  avatars/characters/charNN/trans/walk_01.png...
 //                  avatars/characters/charNN/trans/jump_01.png...
+//                  avatars/characters/charNN/trans/super_01.png...
 //
 //   "legendario" → igual que "epico" (base/ + trans/) más un
 //                  efecto de sonido que se reproduce al
@@ -101,6 +117,29 @@ const AvatarSprites = {
 // no hace falta tocar el código para cada uno.
 
 const CHARACTER_COUNT = 40;
+
+
+// ------------------------------------------------------------
+// Estado "super"
+// ------------------------------------------------------------
+//
+// Animación especial de 10 frames que se dispara con un
+// superchat, con una nueva membresía del canal o con el comando
+// "!super". Mientras dura, el avatar se queda quieto (no camina,
+// no salta y las relaciones no lo mueven) y al terminar vuelve a
+// idle.
+
+const SUPER_FRAME_COUNT = 10;
+
+const SUPER_FRAME_DELAY = 130;
+
+// Cuántas veces se repite la animación completa antes de volver
+// a idle.
+const SUPER_LOOPS = 1;
+
+// Evita que dos superchats seguidos reinicien la animación en
+// bucle sin fin.
+const SUPER_COOLDOWN_MS = 500;
 
 function characterId(n) {
 
@@ -146,6 +185,16 @@ function buildFormSprites(folder) {
 
         jump: [1, 2, 3].map(
             n => `${folder}/jump_0${n}.png`
+        ),
+
+        super: Array.from(
+            { length: SUPER_FRAME_COUNT },
+
+            (unused, i) =>
+                `${folder}/super_${
+                    String(i + 1)
+                        .padStart(2, "0")
+                }.png`
         )
     };
 }
@@ -400,6 +449,20 @@ const AvatarModule = (() => {
 
 
             // ------------------------------------------------
+            // Super
+            // ------------------------------------------------
+
+            this.supering =
+                false;
+
+            this.superLoopsLeft =
+                0;
+
+            this.nextSuperAt =
+                0;
+
+
+            // ------------------------------------------------
             // Personaje (skin canjeable)
             // ------------------------------------------------
 
@@ -620,9 +683,24 @@ const AvatarModule = (() => {
                 0;
 
             this.body.src =
-                this.getSpriteSet()[
+                this.getFrames(
                     state
-                ][0];
+                )[0];
+        }
+
+
+        // Frames del estado pedido, con fallback a idle por si
+        // un set de sprites viejo no tiene ese estado.
+        getFrames(state) {
+
+            const set =
+                this.getSpriteSet();
+
+            return (
+                set[state] ||
+                set.idle ||
+                AvatarSprites.default.base.idle
+            );
         }
 
 
@@ -693,9 +771,9 @@ const AvatarModule = (() => {
                 0;
 
             this.body.src =
-                this.getSpriteSet()[
+                this.getFrames(
                     this.state
-                ][0];
+                )[0];
 
             return true;
         }
@@ -753,9 +831,9 @@ const AvatarModule = (() => {
                 0;
 
             this.body.src =
-                this.getSpriteSet()[
+                this.getFrames(
                     this.state
-                ][0];
+                )[0];
 
             if (
                 tier === "legendario" &&
@@ -782,7 +860,9 @@ const AvatarModule = (() => {
                     ? 90
                     : this.state === "idle"
                         ? 250
-                        : 120;
+                        : this.state === "super"
+                            ? SUPER_FRAME_DELAY
+                            : 120;
 
 
             if (
@@ -795,9 +875,9 @@ const AvatarModule = (() => {
 
 
             const frames =
-                this.getSpriteSet()[
+                this.getFrames(
                     this.state
-                ];
+                );
 
 
             this.frame =
@@ -815,6 +895,27 @@ const AvatarModule = (() => {
 
             this.lastFrameTime =
                 time;
+
+
+            // El "super" no es un loop infinito: cuando se
+            // completa la vuelta (vuelve al frame 0) se descuenta
+            // una repetición y, si no quedan, vuelve a idle.
+            if (
+                this.supering &&
+                this.frame === 0
+            ) {
+
+                this.superLoopsLeft--;
+
+
+                if (
+                    this.superLoopsLeft <=
+                    0
+                ) {
+
+                    this.endSuper();
+                }
+            }
         }
 
 
@@ -1319,7 +1420,8 @@ const AvatarModule = (() => {
         jump() {
 
             if (
-                this.jumping
+                this.jumping ||
+                this.supering
             ) {
                 return;
             }
@@ -1368,6 +1470,111 @@ const AvatarModule = (() => {
 
 
         // ====================================================
+        // SUPER
+        // ====================================================
+        //
+        // Se queda quieto y reproduce la animación de
+        // SUPER_FRAME_COUNT frames. Devuelve false si ya la está
+        // haciendo o si viene de una hace muy poquito.
+
+        doSuper() {
+
+            const now =
+                performance.now();
+
+
+            if (
+                this.exiting ||
+                this.supering ||
+                now < this.nextSuperAt
+            ) {
+                return false;
+            }
+
+
+            this.lastActive =
+                now;
+
+            this.supering =
+                true;
+
+            this.superLoopsLeft =
+                SUPER_LOOPS;
+
+            this.jumping =
+                false;
+
+            // Si todavía estaba entrando a escena, lo dejamos ya
+            // en su lugar para que la animación no pase fuera de
+            // pantalla.
+            if (
+                this.entering
+            ) {
+
+                this.entering =
+                    false;
+
+                this.x =
+                    clampToScreen(
+                        this.targetX
+                    );
+
+                this.updatePosition();
+            }
+
+            // Se planta donde está: no sigue caminando hacia el
+            // destino anterior.
+            this.targetX =
+                this.x;
+
+            this.setState(
+                "super"
+            );
+
+            this.lastFrameTime =
+                now;
+
+
+            return true;
+        }
+
+
+        endSuper() {
+
+            this.supering =
+                false;
+
+            this.superLoopsLeft =
+                0;
+
+            this.nextSuperAt =
+                performance.now() +
+                SUPER_COOLDOWN_MS;
+
+
+            if (
+                this.exiting
+            ) {
+                return;
+            }
+
+
+            this.setState(
+                "idle"
+            );
+
+            this.nextDecision =
+                performance.now() +
+                this.pauseMin +
+                Math.random() *
+                (
+                    this.pauseMax -
+                    this.pauseMin
+                );
+        }
+
+
+        // ====================================================
         // ACTUALIZACIÓN
         // ====================================================
 
@@ -1376,6 +1583,22 @@ const AvatarModule = (() => {
             if (
                 this.exiting
             ) {
+                return;
+            }
+
+
+            // ------------------------------------------------
+            // Super: quieto hasta que termine la animación
+            // ------------------------------------------------
+
+            if (
+                this.supering
+            ) {
+
+                this.updateAnimation(
+                    time
+                );
+
                 return;
             }
 
@@ -1715,6 +1938,9 @@ const AvatarModule = (() => {
 
             this.exiting =
                 true;
+
+            this.supering =
+                false;
 
 
             if (
@@ -2140,6 +2366,28 @@ window.avatarAPI = {
 
             avatar.jump();
         }
+    },
+
+
+    // Estado "super": el avatar se queda quieto y reproduce la
+    // animación de 10 frames. Si el usuario todavía no está en
+    // pantalla, aparece primero.
+    super(name) {
+
+        const avatar =
+            AvatarModule.spawn(
+                name
+            );
+
+
+        if (
+            !avatar
+        ) {
+            return false;
+        }
+
+
+        return avatar.doSuper();
     },
 
 
@@ -2620,6 +2868,21 @@ function handleChatCommand(
     // (!love y !hate ahora se manejan como comandos de
     // Streamer.bot, ver el listener de "Command.Triggered".)
 
+    // !super
+    if (
+        /^!super$/i
+            .test(text)
+    ) {
+
+        avatarAPI.super(
+            name
+        );
+
+
+        return true;
+    }
+
+
     if (
         /^!(?:paz|normal|ignorar)$/i
             .test(text)
@@ -2818,6 +3081,24 @@ try {
 
 
             // -------------------------------------------
+            // !super  →  animación especial de 10 frames
+            // -------------------------------------------
+
+            if (
+                command ===
+                "!super"
+            ) {
+
+                avatarAPI.super(
+                    name
+                );
+
+
+                return;
+            }
+
+
+            // -------------------------------------------
             // !jump  →  el que escribió el comando salta
             // -------------------------------------------
 
@@ -2980,6 +3261,74 @@ try {
 
 
                 return;
+            }
+        }
+    );
+
+
+    // -------------------------------------------------------
+    // Superchat / membresías → estado "super"
+    // -------------------------------------------------------
+    //
+    // Cada evento de Streamer.bot que consideramos digno del
+    // "super". Si alguno no existe en tu versión de Streamer.bot
+    // simplemente no se dispara nunca.
+
+    const SUPER_EVENTS = [
+
+        "YouTube.SuperChat",
+
+        "YouTube.SuperSticker",
+
+        "YouTube.NewSponsor",
+
+        "YouTube.MemberMilestone",
+
+        "YouTube.GiftMembershipReceived"
+    ];
+
+
+    SUPER_EVENTS.forEach(
+        eventName => {
+
+            try {
+
+                streamerBotClient.on(
+                    eventName,
+                    ({ event, data }) => {
+
+                        console.log(
+                            `[Streamer.bot] ${eventName}:`,
+                            data
+                        );
+
+
+                        const name =
+                            getYouTubeUserName(
+                                data
+                            );
+
+
+                        if (
+                            !name
+                        ) {
+                            return;
+                        }
+
+
+                        avatarAPI.super(
+                            name
+                        );
+                    }
+                );
+
+            } catch (error) {
+
+                console.warn(
+                    "[Streamer.bot] No se pudo escuchar",
+                    eventName,
+                    error
+                );
             }
         }
     );
